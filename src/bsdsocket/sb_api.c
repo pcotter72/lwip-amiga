@@ -402,10 +402,20 @@ LONG bsd_shutdown(LONG sock asm("d0"), LONG how asm("d1"),
         netstack_unlock();
         return sb_fail(base, SB_ENOTCONN);
     }
+    /* A listening pcb is a struct tcp_pcb_listen: it has no recv/sent/errf
+     * fields for the detach below to write (past its memp slot; the asserts
+     * against it are compiled out below the debug tier), and tcp_shutdown()
+     * refuses it with ERR_CONN anyway. */
+    if (s->listening)
+    {
+        netstack_unlock();
+        return sb_fail(base, SB_ENOTCONN);
+    }
     struct tcp_pcb *pcb = s->pcb.tcp;
     if (rd && wr)
     {
         /* both directions == close semantics: detach before lwIP owns it */
+        tcp_ext_arg_set(pcb, SB_TCP_EXTARG, NULL);
         tcp_arg(pcb, NULL);
         tcp_recv(pcb, NULL);
         tcp_sent(pcb, NULL);

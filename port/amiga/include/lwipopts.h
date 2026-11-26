@@ -220,6 +220,15 @@
  * and consume the RX mark; all policy (excision, SO_OOBINLINE, SIOCATMARK)
  * lives in the bsdsocket layer. */
 #define LWIP_TCP_URG                    1
+/* Reopen a connection from TIME-WAIT on a new SYN (lwIP fork addition,
+ * upstream lwip-amiga 4ca844e), as BSD and Linux do. A server here that closes
+ * first leaves the connection in TIME-WAIT for 2 * TCP_MSL, and a client that
+ * comes back from the same port within that time stalled until it expired. */
+#define LWIP_TCP_TW_REOPEN              1
+/* One ext arg per TCP pcb (8 bytes each): bsdsocket's destroy callback
+ * (sb_socket.c, SB_TCP_EXTARG) forgets a pcb that lwIP frees without any
+ * other callback, e.g. a TIME-WAIT pcb still held after shutdown(SHUT_WR). */
+#define LWIP_TCP_PCB_NUM_EXT_ARGS       1
 /* init.c's sanity check requires PBUF_POOL to cover TCP_WND, assuming RX
  * allocates from it. Our RX buffers are driver-owned custom pbufs — the
  * pool only serves loopback — so that premise doesn't hold here. */

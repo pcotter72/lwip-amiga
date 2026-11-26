@@ -523,9 +523,44 @@ err_t sb_tcp_connected_cb(void *arg, struct tcp_pcb *tpcb, err_t err)
     return ERR_OK;
 }
 
+/* lwIP frees some pcbs without calling any callback of the socket: a
+ * TIME-WAIT pcb when it expires, when tcp_alloc() reclaims it
+ * (tcp_kill_timewait), or when a new SYN reopens its connection
+ * (LWIP_TCP_TW_REOPEN), and a LAST-ACK pcb whose socket shut down both
+ * directions in separate shutdown() calls (tcp_input_delayed_close skips the
+ * err callback once TF_RXCLOSED is set). A socket that did shutdown(SHUT_WR)
+ * still holds such a pcb, and its later calls (CloseSocket at the latest)
+ * would act on a freed memp slot - after a reopen, on the new connection
+ * that got the same slot. tcp_free() calls the ext arg destroy callbacks just
+ * before it releases the slot, so the socket forgets the pcb there. */
+#if LWIP_TCP_PCB_NUM_EXT_ARGS < 1
+#error "bsdsocket needs LWIP_TCP_PCB_NUM_EXT_ARGS >= 1 (lwipopts.h)"
+#endif
+
+static void sb_tcp_destroyed_cb(u8_t id, void *data)
+{
+    struct SbSocket *s = data;
+    (void)id;
+    KprintfT("[bsdsocket] %s: s=0x%08lx\n", __func__, (ULONG)s);
+    if (s != NULL)
+        s->pcb.any = NULL;
+}
+
+static const struct tcp_ext_arg_callbacks sb_tcp_extarg_cbs = {
+    sb_tcp_destroyed_cb, /* destroy */
+    NULL,                /* passive_open */
+};
+
+static void sb_tcp_extarg_wire(struct SbSocket *s)
+{
+    tcp_ext_arg_set_callbacks(s->pcb.tcp, SB_TCP_EXTARG, &sb_tcp_extarg_cbs);
+    tcp_ext_arg_set(s->pcb.tcp, SB_TCP_EXTARG, s);
+}
+
 void sb_tcp_wire(struct SbSocket *s)
 {
     KprintfT("[bsdsocket] %s: s=0x%08lx\n", __func__, (ULONG)s);
+    sb_tcp_extarg_wire(s);
     tcp_arg(s->pcb.tcp, s);
     tcp_recv(s->pcb.tcp, sb_tcp_recv_cb);
     tcp_sent(s->pcb.tcp, sb_tcp_sent_cb);
@@ -682,6 +717,7 @@ void sb_sock_free(struct SocketBase *base, struct SbSocket *s)
         {
             struct tcp_pcb *pcb = s->pcb.tcp;
             s->pcb.tcp = NULL;
+            tcp_ext_arg_set(pcb, SB_TCP_EXTARG, NULL); /* s is freed below */
             tcp_arg(pcb, NULL);
             if (s->listening)
             {
@@ -767,6 +803,9 @@ struct SbSocket *sb_fd_get(struct SocketBase *base, LONG fd)
 void sb_listen_wire(struct SbSocket *s)
 {
     KprintfT("[bsdsocket] %s: s=0x%08lx\n", __func__, (ULONG)s);
+    /* tcp_listen_with_backlog() copied the ext args over from the pcb it
+     * freed; set them again so a listener never depends on that copy */
+    sb_tcp_extarg_wire(s);
     tcp_arg(s->pcb.tcp, s);
     tcp_accept(s->pcb.tcp, sb_tcp_accept_cb);
 }

@@ -863,6 +863,11 @@ struct SocketBase *sb_owner_first(struct SbSocket *s);
 /* --- lwIP pcb wiring (sb_socket.c): our callbacks onto a fresh pcb ------- */
 
 void sb_tcp_wire(struct SbSocket *s);  /* attach lwIP callbacks to s->pcb.tcp */
+/* Our one TCP ext arg (lwipopts.h: LWIP_TCP_PCB_NUM_EXT_ARGS 1): its data is
+ * the socket, its destroy callback forgets a pcb lwIP frees on its own. Every
+ * place that detaches a pcb from its socket clears it with
+ * tcp_ext_arg_set(pcb, SB_TCP_EXTARG, NULL). */
+#define SB_TCP_EXTARG 0
 err_t sb_tcp_connected_cb(void *arg, struct tcp_pcb *tpcb, err_t err);
 void sb_listen_wire(struct SbSocket *s);
 void sb_udp_wire(struct SbSocket *s);
