@@ -33,6 +33,21 @@
 ; MDNS_SERVICE = _ftp._tcp 21
 ; MDNS_SERVICE = _telnet._tcp 23 Amiga 1200
 ;
+; Firewall: yes blocks connections and UDP packets nobody here asked for. The
+; default is no. Put nothing behind a value on these lines, not even a comment.
+; What a program of this Amiga starts itself always works, its UDP answers come
+; in for 5 minutes after the last packet it sent there. Ping is answered, and a
+; port without a server still answers "closed".
+; FIREWALL_LOCAL = yes (default) lets in everybody in the network the Amiga is
+; in; say no in a foreign Wi-Fi.
+; FIREWALL_TCP / FIREWALL_UDP are the ports that stay open for servers on this
+; Amiga, repeatable, up to 32 entries each, a range is one entry.
+; These four can be changed while the network runs: CaffeineNet does.
+; FIREWALL = yes
+; FIREWALL_LOCAL = yes
+; FIREWALL_TCP = 21, 80, 5900-5910
+; FIREWALL_UDP = 5000
+;
 ; Networks database (getnetbyname/getnetbyaddr): built-in entries are
 ; "default 0" and "loopback 127"; NETWORK adds more (repeatable, up to 8,
 ; /etc/networks notation - the number is a classful NETWORK number like

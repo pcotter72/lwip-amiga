@@ -140,6 +140,36 @@ withdraws the port under `Forbid()` and drains stragglers with `ERR_INACTIVE`, s
 client message is ever lost — which is what lets the commands keep messages on their
 own stacks.
 
+Two more operations, `FW_RELOAD` and `FW_STATUS`, belong to the firewall (below). They
+are numbered from 100 and the protocol version did not change for them: a library
+without the firewall answers `ERR_OP`, and the commands of either side keep working.
+
+### The firewall (`port/amiga/netstack_fw.c`, `sb_firewall.c`)
+
+`netstack_fw.c` has the rules and the memory of UDP peers, without any OS call, so that
+the host test (`test/firewall`) runs it behind lwIP's own input path. It is asked in two
+places, both behind lwIP's length checks, checksums and reassembly:
+
+- **TCP**: `LWIP_HOOK_TCP_INPACKET_PCB`, when a segment has found a *listening* pcb. A SYN
+  without ACK that no rule lets in is dropped in silence. Connections that exist pay one
+  comparison of the pcb state. A SYN that reopens a TIME-WAIT connection
+  (`LWIP_TCP_TW_REOPEN`) is handed on to the listener and is filtered there.
+- **UDP**: `sb_udp_recv_cb`, through which every program socket receives. The stack's own
+  users of UDP (DHCP, DNS, reverse DNS, mDNS) have their own callbacks and need no rule.
+
+The Amiga's packets to itself always pass. They are known by the place they are handed
+in, the loopback drain in `netstack_unlock()`, and not by their addresses, which a sender
+on the wire can make up.
+
+Everything in `ns_fw` is read and written under the core lock. `sb_dgram_send` notes where
+a datagram went in the same lock hold as the send, before the answer can arrive: 64 sets
+of 4 entries (3 KB), the oldest of a set gives way. The rules are one struct that is
+replaced as a whole, after the file was read without the lock.
+
+A missing file means off; a file that is there and cannot be read changes nothing and
+`FW_RELOAD` says so. An entry of a port list that is no port is left out with a warning,
+and so is a line too long for the reader: half a port number would open the wrong port.
+
 ### The runtime log — the log hook (`sb_log.c`, `port/amiga/netstack_diag.c`)
 
 Operational events — interface bring-up and removal, link and address changes, DHCP

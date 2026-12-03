@@ -59,6 +59,7 @@ add_library(netstack STATIC
     ${CMAKE_SOURCE_DIR}/port/amiga/netstack_mem.c
     ${CMAKE_SOURCE_DIR}/port/amiga/netstack_diag.c
     ${CMAKE_SOURCE_DIR}/port/amiga/netif_base.c
+    ${CMAKE_SOURCE_DIR}/port/amiga/netstack_fw.c
     ${CMAKE_SOURCE_DIR}/port/amiga/rx_gro.c
     ${CMAKE_SOURCE_DIR}/port/amiga/netdev_if.c
     ${CMAKE_SOURCE_DIR}/port/amiga/netdev_rx.c
@@ -108,6 +109,7 @@ add_executable(bsdsocket_library
     bsdsocket/main.c
     bsdsocket/vectors.c
     bsdsocket/sb_config.c
+    bsdsocket/sb_firewall.c
     bsdsocket/sb_stack.c
     bsdsocket/sb_netdev.c
     bsdsocket/sb_sana.c

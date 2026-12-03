@@ -100,7 +100,7 @@ address: the default route (`DEVS:Internet/routes` in Roadshow) goes into the in
 file as `GATEWAY=`, and the DNS servers (`DEVS:Internet/name_resolution`) go into
 `ENV:netstack.prefs` as `DNS1`/`DNS2`. DHCP setups need neither.
 
-**Stack-wide settings in `ENV:netstack.prefs`**, read once when the stack starts. Keep
+**Stack-wide settings in `ENV:netstack.prefs`**, read when the stack starts. Keep
 the master copy in `ENVARC:`, alongside a commented example,
 `ENVARC:netstack.prefs.default`. Every setting is optional:
 
@@ -112,6 +112,20 @@ the master copy in `ENVARC:`, alongside a commented example,
 | `MDNS` | `yes` | answer for `HOSTNAME.local` on the local network (Bonjour/Avahi), so other machines can reach the Amiga by name with no DNS server |
 | `MDNS_SERVICE` | — | advertise a service over DNS-SD: `_type._proto port [instance name]` (e.g. `_ftp._tcp 21`); repeatable up to 4 times, and services can also be registered while running with the `mdns` command |
 | `NETWORK` | — | adds an entry to the networks database (`getnetbyname`/`getnetbyaddr`); repeatable up to 8 times, `/etc/networks` notation — `name classful-network` (e.g. `homelan 192.168.0`) |
+| `FIREWALL` | `no` | `yes` blocks incoming connections and UDP packets that nobody on the Amiga asked for |
+| `FIREWALL_LOCAL` | `yes` | with the firewall on, let in everybody in the Amiga's own network; say `no` in a foreign Wi-Fi |
+| `FIREWALL_TCP`, `FIREWALL_UDP` | — | ports that stay open for servers on the Amiga, e.g. `21, 80, 5900-5910`; repeatable, up to 32 entries each |
+
+**The firewall** is for an Amiga that is connected directly, or is a guest in somebody
+else's network; behind a home router it adds little. Connections the Amiga opens itself
+are never touched, and neither are those that exist when it is switched on. UDP answers
+come in from where a program has sent something in the last five minutes, or from anybody
+in the local network after a broadcast. Active FTP and TFTP do not work through it (the
+other side opens the connection, or answers from another port): use passive FTP. Ping is
+answered, a port without a server says "closed" as ever, and programs with raw sockets
+see every packet. The four settings can be changed while the network runs: CaffeineNet
+writes the file and tells the stack to read them again. What was blocked is in the stack's
+log, at most one line a minute.
 
 ## Test results
 

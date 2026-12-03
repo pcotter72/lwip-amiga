@@ -20,6 +20,7 @@
 #include <debug.h>
 
 #include "netstack.h"
+#include "netstack_fw.h"
 #include "netif_base.h"
 #include "nsprof.h"
 
@@ -331,8 +332,15 @@ static LONG sb_dgram_send(struct SocketBase *base, struct SbSocket *s,
     LONG e = 0;
     err_t r = ERR_VAL;
     if (s->type == SBT_UDP && s->pcb.udp != NULL)
+    {
         r = dst != NULL ? udp_sendto(s->pcb.udp, p, dst, port)
                         : udp_send(s->pcb.udp, p);
+        /* the firewall lets the answer in. After the send, which gives an
+         * unbound socket its port, and under the same lock hold, before the
+         * answer can arrive. A connected socket needs no note. */
+        if (r == ERR_OK && dst != NULL && NS_FW_ON())
+            ns_fw_udp_sent(s->pcb.udp->local_port, dst, port);
+    }
     else if (s->type == SBT_RAW && s->pcb.raw != NULL)
     {
         if (raw_flags(s->pcb.raw) & RAW_FLAGS_HDRINCL)

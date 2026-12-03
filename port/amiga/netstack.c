@@ -26,6 +26,7 @@
 #include <lwip/priv/tcp_priv.h> /* tcp_fasttmr: delayed ACKs at our own cadence */
 
 #include "netstack.h"
+#include "netstack_fw.h"
 #include "netdev_if.h" /* netdevif_tx_kick / netdevif_tx_reclaim at outermost lock */
 #include "sana2_if.h"  /* sana2if_tx_flush at outermost unlock */
 #include "nsprof.h"
@@ -147,7 +148,9 @@ void netstack_unlock(void)
 #endif
                 break;
             }
+            ns_fw.looped = 1; /* the firewall: what comes now is our own */
             netif_poll_all();
+            ns_fw.looped = 0;
         }
 
         /* Publish any TX batch staged during this hold with a single doorbell

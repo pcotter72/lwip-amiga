@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * lwIP hook file (LWIP_HOOK_FILENAME) — in-band 802.1Q VLAN.
+ * lwIP hook file (LWIP_HOOK_FILENAME) — in-band 802.1Q VLAN and the firewall.
  *
  * lwIP #includes this from inside its own .c files (ethernet.c and others),
  * after the core types exist, so the prototypes use real lwIP types. The
@@ -16,6 +16,8 @@
 #include "lwip/pbuf.h"
 #include "lwip/prot/ethernet.h"
 
+#include "netstack_fw.h"
+
 /* TX: return the 802.1Q TCI to tag this frame with, or < 0 for no tag. */
 s32_t netifbase_vlan_set(struct netif *netif, struct pbuf *p,
                          const struct eth_addr *src, const struct eth_addr *dst,
@@ -29,5 +31,13 @@ int netifbase_vlan_check(struct netif *netif, struct eth_hdr *ethhdr,
     netifbase_vlan_set((netif), (p), (src), (dst), (eth_type))
 #define LWIP_HOOK_VLAN_CHECK(netif, eth_hdr, vlan_hdr) \
     netifbase_vlan_check((netif), (eth_hdr), (vlan_hdr))
+
+/* tcp_input(), for the pcb a segment belongs to: a LISTENING one is asked for
+ * a new connection, and the firewall may refuse it (not ERR_OK = the caller
+ * frees the segment). The state first: data of a connection pays this one
+ * comparison and nothing else. @hdr is in host byte order by now. */
+#define LWIP_HOOK_TCP_INPACKET_PCB(pcb, hdr, optlen, opt1len, opt2, p)      \
+    (((pcb)->state == LISTEN && NS_FW_ON() &&                              \
+      ns_fw_tcp_blocked(TCPH_FLAGS(hdr), (hdr)->dest)) ? ERR_ABRT : ERR_OK)
 
 #endif /* NETSTACK_LWIPHOOKS_H */

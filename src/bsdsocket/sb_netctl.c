@@ -36,6 +36,7 @@
 #include <lwip/udp.h>
 
 #include "netstack.h"
+#include "sb_firewall.h"
 #include "sb_netctl.h"
 #include "sb_stack_priv.h"
 
@@ -541,6 +542,16 @@ static LONG sb_netctl_handle(struct SbStackCtx *ctx, struct NetCtlMsg *msg)
         return sb_netctl_shutdown(ctx, msg);
     case NETCTL_OP_CANCEL_SHUTDOWN:
         return sb_netctl_cancel_shutdown(ctx);
+    case NETCTL_OP_FW_RELOAD:
+    {
+        LONG res = sb_fw_load(&msg->ncm_Aux);
+        if (res == NETCTL_OK)
+            sb_fw_status(&msg->ncm_Aux, &msg->ncm_Count);
+        return res;
+    }
+    case NETCTL_OP_FW_STATUS:
+        sb_fw_status(&msg->ncm_Aux, &msg->ncm_Count);
+        return NETCTL_OK;
     default:
         return NETCTL_ERR_OP;
     }

@@ -20,6 +20,7 @@
 #include <debug.h>
 
 #include "netstack.h"
+#include "netstack_fw.h"
 #include "netif_base.h"
 
 LONG sb_map_err(signed char e)
@@ -636,9 +637,13 @@ static void sb_udp_recv_cb(void *arg, struct udp_pcb *upcb, struct pbuf *p,
 {
     KprintfT("[bsdsocket] %s: s=0x%08lx p=0x%08lx port=%lu\n", __func__, (ULONG)arg, (ULONG)p, (ULONG)port);
     struct SbSocket *s = arg;
-    (void)upcb;
 
     if (s == NULL)
+    {
+        pbuf_free(p);
+        return;
+    }
+    if (NS_FW_ON() && ns_fw_udp_blocked(upcb, addr, port))
     {
         pbuf_free(p);
         return;

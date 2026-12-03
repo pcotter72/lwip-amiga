@@ -50,6 +50,16 @@
 #define NETCTL_OP_CANCEL_SHUTDOWN 4 /* recall a pending SHUTDOWN */
 /* 5+ reserved (interface state/config ops) */
 
+/* The firewall (FIREWALL* in netstack.prefs). Numbered apart from the ops
+ * above; a library without it answers NETCTL_ERR_OP, which is how a settings
+ * program tells. No field of ncm_Config is read. Both answer in
+ *   ncm_Aux    0 = off, 1 = on
+ *   ncm_Count  connections and datagrams blocked since the stack started
+ * except that NETCTL_ERR_FILE puts the AmigaDOS error code in ncm_Aux. */
+#define NETCTL_OP_FW_RELOAD     100 /* read the settings again from
+                                       ENV:netstack.prefs and put them in force */
+#define NETCTL_OP_FW_STATUS     101
+
 /* ncm_Result */
 #define NETCTL_OK               0
 #define NETCTL_ERR_VERSION      (-1)  /* ncm_Version != NETCTL_VERSION */
@@ -78,6 +88,9 @@
                                          release yet (0 once it has) */
 #define NETCTL_ERR_HWTYPE       (-12) /* ADD_IF: the SANA-II device is not
                                          48-bit Ethernet (wrong wire type) */
+#define NETCTL_ERR_FILE         (-100) /* FW_RELOAD: ENV:netstack.prefs is there
+                                         but cannot be read; the rules in force
+                                         stay. AmigaDOS error in ncm_Aux */
 
 /* nif_Flags */
 #define NETCTL_IFF_DHCP     (1UL << 0) /* configure via DHCP (no static address) */

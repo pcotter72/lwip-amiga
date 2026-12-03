@@ -44,6 +44,7 @@
 #include "netdev_if.h"
 #include "netstack.h"
 #include "sana2_if.h"
+#include "sb_firewall.h"
 #include "sb_mdns.h"
 #include "sb_netctl.h"
 #include "sb_stack_priv.h"
@@ -330,6 +331,7 @@ static void SbStackTask(void)
     netstack.ns_TxSpaceCb = sb_tx_space_avail; /* wakes datagram senders waiting for transmit room */
     sb_log_netif_attach();
     sb_config_load(&ctx->root->netCfg);
+    sb_fw_start(); /* before the first interface can exist */
     /* seed the resolver search domain from prefs via the LVO that owns the
      * field's truncation contract; apps may override it later the same way */
     bsd_SetDefaultDomainName((STRPTR)ctx->root->netCfg.cfg_Domain, ctx->root);
@@ -438,6 +440,7 @@ static void SbStackTask(void)
                 statTick = 0;
                 sb_stats_kick(ctx);
                 sb_netctl_nudge(ctx); /* re-ask shutdown holdouts to leave */
+                sb_fw_second();       /* the log line about what was blocked */
             }
         }
 
