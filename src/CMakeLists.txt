@@ -425,15 +425,52 @@ install(
     RENAME ShowNetStatus
 )
 
+# NetLogViewer and NetSpeed carry two CaffeineOS changes the component's own
+# version does not have: the stack swap module (below) and the ReAction classes
+# opened from V45 on with an own menu strip (OS 3.9). They get their own number
+# so that they cannot be mistaken for the component's 1.8 tools.
+set(CAOS_GUI_TOOL_VERSION "1.9")
+# Both tools open every library base they define themselves. As plain
+# "struct Library *XBase;" lines these are common symbols, and this toolchain's
+# linker then takes libnix's libstubs member of the same name for each: libnix
+# opens that member's library before main() and ends the program with
+# "<name> failed to load", code 20, when one does not open. Its names for
+# WindowBase and LabelBase are "window.library" and "gadgets/label.gadget",
+# which are not the classes' names (read 07.12.2026 from the link map, libstubs.a
+# and libnix's __initlibraries; the upstream 1.6 binaries have neither string).
+# -fno-common makes the bases ordinary definitions: no libstubs member, no
+# second open, and only the tool's own OpenLibrary()/CloseLibrary() pairs count.
+set(CAOS_GUI_TOOL_OPTS -fno-common)
+# Test builds only: -DCAOS_GUI_TOOL_TRACE=<file on the Amiga> makes both tools
+# append one line per menu strip step to that file (which attach branch ran on
+# window.class before V47). Such a build says so in its version string.
+set(CAOS_GUI_TOOL_TRACE "" CACHE STRING "NetLogViewer/NetSpeed: menu trace file (test builds only)")
+if(CAOS_GUI_TOOL_TRACE)
+    set(CAOS_GUI_TOOL_VERSION "${CAOS_GUI_TOOL_VERSION}-trace")
+    set(CAOS_GUI_TOOL_DEFS CAOS_MENU_TRACE="${CAOS_GUI_TOOL_TRACE}")
+else()
+    set(CAOS_GUI_TOOL_DEFS "")
+endif()
+# Test builds only: the control for the stack swap test. Without the swap module
+# the tool runs on the caller's stack, and the trace shows that size.
+option(CAOS_GUI_TOOL_NOSWAP "NetLogViewer/NetSpeed: leave the stack swap module out (test builds only)" OFF)
+if(CAOS_GUI_TOOL_NOSWAP)
+    set(CAOS_GUI_TOOL_VERSION "${CAOS_GUI_TOOL_VERSION}-noswap")
+    set(CAOS_GUI_TOOL_SWAP "")
+else()
+    set(CAOS_GUI_TOOL_SWAP -Wl,-u,___stkswap)
+endif()
+
 # --- NetLogViewer: log capture commodity --------------------------------------
 add_executable(netlogviewer
     netlogviewer/netlogviewer.c
     netlogviewer/nlv_args.c
     netlogviewer/nlv_window.c
 )
-target_compile_options(netlogviewer PRIVATE -Os ${LWIP_WARN})
+target_compile_options(netlogviewer PRIVATE -Os ${LWIP_WARN} ${CAOS_GUI_TOOL_OPTS})
 target_compile_definitions(netlogviewer PRIVATE
-    TOOL_VERSION="${TOOL_VERSION}"
+    ${CAOS_GUI_TOOL_DEFS}
+    TOOL_VERSION="${CAOS_GUI_TOOL_VERSION}"
     TOOL_DATE="${CURRENT_DATE}"
 )
 target_link_libraries(netlogviewer PRIVATE amiga)
@@ -441,7 +478,7 @@ target_link_libraries(netlogviewer PRIVATE amiga)
 # that module only when something refers to it. Without this line the
 # "__stack = 16384" in the source is a dead variable and the tool runs on the
 # caller's stack (found 07.12.2026: no reference to ___stack in the 1.6 binaries).
-target_link_options(netlogviewer PRIVATE -Wl,-u,___stkswap)
+target_link_options(netlogviewer PRIVATE ${CAOS_GUI_TOOL_SWAP})
 install(
     PROGRAMS ${CMAKE_CURRENT_BINARY_DIR}/netlogviewer
     DESTINATION C
@@ -463,9 +500,10 @@ add_executable(netspeed
     netspeed/nsp_sample.c
     netspeed/nsp_window.c
 )
-target_compile_options(netspeed PRIVATE -Os ${LWIP_WARN})
+target_compile_options(netspeed PRIVATE -Os ${LWIP_WARN} ${CAOS_GUI_TOOL_OPTS})
 target_compile_definitions(netspeed PRIVATE
-    TOOL_VERSION="${TOOL_VERSION}"
+    ${CAOS_GUI_TOOL_DEFS}
+    TOOL_VERSION="${CAOS_GUI_TOOL_VERSION}"
     TOOL_DATE="${CURRENT_DATE}"
 )
 # Emu68Common::common for prefs_split() (the ENV: file reader), as emu68check
@@ -476,7 +514,7 @@ target_compile_definitions(netspeed PRIVATE
 # the first — this one — silently wins.
 target_link_libraries(netspeed PRIVATE amiga Emu68Common::common)
 # The stack swap module, as for NetLogViewer above.
-target_link_options(netspeed PRIVATE -Wl,-u,___stkswap)
+target_link_options(netspeed PRIVATE ${CAOS_GUI_TOOL_SWAP})
 install(
     PROGRAMS ${CMAKE_CURRENT_BINARY_DIR}/netspeed
     DESTINATION C

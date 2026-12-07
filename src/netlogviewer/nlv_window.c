@@ -24,6 +24,7 @@
 #include <proto/asl.h>
 #include <proto/dos.h>
 #include <proto/exec.h>
+#include <proto/gadtools.h>
 #include <proto/intuition.h>
 #include <proto/layout.h>
 #include <proto/listbrowser.h>
@@ -33,6 +34,14 @@ struct Library *WindowBase;
 struct Library *LayoutBase;
 struct Library *ListBrowserBase;
 struct Library *AslBase;
+struct Library *GadToolsBase; /* opened only for classes older than V47 */
+
+/* The lowest ReAction class version this was run on: OS 3.9 (window.class
+ * 45.16, layout.gadget 45.9, listbrowser.gadget 45.12). From V47 on
+ * window.class builds the menu strip itself (WINDOW_NewMenu); below that
+ * the strip is ours, see nlv_menu_attach(). */
+#define NLV_CLASS_MIN 45
+#define NLV_CLASS_NEWMENU 47
 
 enum
 {
@@ -83,6 +92,30 @@ static struct Gadget *lbGad;
 static struct Window *win; /* NULL while hidden */
 static struct List lines;
 static ULONG lineCount;
+static BOOL ownMenus;        /* window.class has no WINDOW_NewMenu */
+static struct Menu *ownMenu; /* our strip while the window is open */
+static APTR ownVi;           /* its VisualInfo, kept as long as the strip */
+
+/* Test builds only (cmake -DCAOS_GUI_TOOL_TRACE=<file>): one line per menu
+ * strip step, appended to that file. Called from the tool's own process only. */
+#ifdef CAOS_MENU_TRACE
+#include <stdarg.h>
+#include <stdio.h>
+static void nlv_trace(const char *fmt, ...)
+{
+    FILE *f = fopen(CAOS_MENU_TRACE, "a");
+    if (f == NULL)
+        return;
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(f, fmt, ap);
+    va_end(ap);
+    fputc('\n', f);
+    fclose(f);
+}
+#else
+#define nlv_trace(...) ((void)0)
+#endif
 
 /* --- lifecycle ------------------------------------------------------------ */
 
@@ -90,15 +123,29 @@ BOOL nlv_window_init(void)
 {
     NewList(&lines);
 
-    WindowBase = OpenLibrary((CONST_STRPTR) "window.class", 47);
-    LayoutBase = OpenLibrary((CONST_STRPTR) "gadgets/layout.gadget", 47);
-    ListBrowserBase = OpenLibrary((CONST_STRPTR) "gadgets/listbrowser.gadget", 47);
+    WindowBase = OpenLibrary((CONST_STRPTR) "window.class", NLV_CLASS_MIN);
+    LayoutBase = OpenLibrary((CONST_STRPTR) "gadgets/layout.gadget", NLV_CLASS_MIN);
+    ListBrowserBase = OpenLibrary((CONST_STRPTR) "gadgets/listbrowser.gadget", NLV_CLASS_MIN);
     AslBase = OpenLibrary((CONST_STRPTR) "asl.library", 38);
     if (WindowBase == NULL || LayoutBase == NULL || ListBrowserBase == NULL || AslBase == NULL)
     {
         nlv_report("Could not open the ReAction classes (window.class, layout.gadget, "
-                   "listbrowser.gadget V47) or asl.library.");
+                   "listbrowser.gadget V45) or asl.library.");
         return FALSE;
+    }
+    ownMenus = WindowBase->lib_Version < NLV_CLASS_NEWMENU;
+    nlv_trace("init: stack %ld bytes, window.class %ld.%ld own menus %ld",
+              (LONG)((char *)FindTask(NULL)->tc_SPUpper - (char *)FindTask(NULL)->tc_SPLower),
+              (LONG)WindowBase->lib_Version, (LONG)WindowBase->lib_Revision, (LONG)ownMenus);
+    if (ownMenus)
+    {
+        /* V39: GTMN_NewLookMenus */
+        GadToolsBase = OpenLibrary((CONST_STRPTR) "gadtools.library", 39);
+        if (GadToolsBase == NULL)
+        {
+            nlv_report("Could not open gadtools.library V39.");
+            return FALSE;
+        }
     }
 
     /* explicit NewObject calls: the reaction_macros "...End" closers hide
@@ -134,7 +181,7 @@ BOOL nlv_window_init(void)
             WA_Height, 200,
             WA_IDCMP, IDCMP_CLOSEWINDOW | IDCMP_MENUPICK | IDCMP_NEWSIZE | IDCMP_REFRESHWINDOW,
             WINDOW_Position, WPOS_CENTERSCREEN,
-            WINDOW_NewMenu, (ULONG)nlvMenu,
+            ownMenus ? TAG_IGNORE : WINDOW_NewMenu, (ULONG)nlvMenu,
             WINDOW_ParentGroup, (ULONG)layout,
             TAG_END);
     if (winObj == NULL)
@@ -150,6 +197,77 @@ BOOL nlv_window_init(void)
         return FALSE;
     }
     return TRUE;
+}
+
+/* --- the menu strip for window.class before V47 ---------------------------- */
+
+/* The open window gets a strip laid out for its own screen and look, as
+ * WINDOW_NewMenu does from V47 on. The VisualInfo is kept as long as the
+ * strip (gadtools.doc, GetVisualInfoA: "Once the gadgets/menus are no longer
+ * needed ... call FreeVisualInfo()"), and both are gone before the window
+ * closes, so nothing of ours is left for a screen the window no longer
+ * holds. window.class is told about the strip (WINDOW_MenuStrip); it is
+ * attached here when the class did not do that for a window that is
+ * already open. Without memory the window simply has no menus. */
+static void nlv_menu_attach(void)
+{
+    if (!ownMenus || win == NULL || ownMenu != NULL)
+        return;
+    nlv_trace("attach: before, the window has %08lx", (ULONG)win->MenuStrip);
+    if (win->MenuStrip != NULL)
+        ClearMenuStrip(win); /* not ours: the class was told 0 before and after the last close */
+    APTR vi = GetVisualInfoA(win->WScreen, NULL);
+    if (vi == NULL)
+        return;
+    struct TagItem layoutTags[] = {
+        {GTMN_NewLookMenus, (win->Flags & WFLG_NEWLOOKMENUS) != 0},
+        {TAG_DONE, 0},
+    };
+    struct Menu *m = CreateMenusA(nlvMenu, NULL);
+    if (m != NULL && !LayoutMenusA(m, vi, layoutTags))
+    {
+        FreeMenus(m);
+        m = NULL;
+    }
+    nlv_trace("attach: newlook %ld strip %08lx", (LONG)((win->Flags & WFLG_NEWLOOKMENUS) != 0),
+              (ULONG)m);
+    if (m == NULL)
+    {
+        FreeVisualInfo(vi);
+        return;
+    }
+    SetAttrs(winObj, WINDOW_MenuStrip, (ULONG)m, TAG_DONE);
+    nlv_trace("attach: after WINDOW_MenuStrip the window has %08lx (%s)", (ULONG)win->MenuStrip,
+              win->MenuStrip == m ? "set by the class" : "SetMenuStrip from here");
+    if (win->MenuStrip != m)
+        SetMenuStrip(win, m);
+    ownMenu = m;
+    ownVi = vi;
+}
+
+/* Before the window closes. The class forgets the strip first (and takes it
+ * off the window, if it acts on an open one); otherwise it comes off here.
+ * Then the order of the GadTools documentation (RKRM Libraries, "The
+ * VisualInfo data must be freed after all the gadgets and menus have been
+ * freed but before releasing the screen"): strip, VisualInfo, and only then
+ * the close. */
+static void nlv_menu_remove(void)
+{
+    if (ownMenu == NULL)
+        return;
+    SetAttrs(winObj, WINDOW_MenuStrip, 0UL, TAG_DONE);
+    if (win != NULL)
+    {
+        nlv_trace("remove: strip %08lx, after WINDOW_MenuStrip 0 the window has %08lx (%s)",
+                  (ULONG)ownMenu, (ULONG)win->MenuStrip,
+                  win->MenuStrip == NULL ? "removed by the class" : "ClearMenuStrip from here");
+        if (win->MenuStrip != NULL)
+            ClearMenuStrip(win);
+    }
+    FreeMenus(ownMenu);
+    ownMenu = NULL;
+    FreeVisualInfo(ownVi);
+    ownVi = NULL;
 }
 
 static void nlv_lines_free(void)
@@ -171,6 +289,8 @@ void nlv_window_exit(void)
         lbGad = NULL;
     }
     nlv_lines_free();
+    if (GadToolsBase != NULL)
+        CloseLibrary(GadToolsBase);
     if (AslBase != NULL)
         CloseLibrary(AslBase);
     if (ListBrowserBase != NULL)
@@ -197,6 +317,7 @@ BOOL nlv_window_show(void)
         nlv_report("Could not open the log window.");
         return FALSE;
     }
+    nlv_menu_attach();
     SetGadgetAttrs(lbGad, win, NULL, LISTBROWSER_Position, LBP_BOTTOM, TAG_DONE);
     return TRUE;
 }
@@ -205,8 +326,12 @@ void nlv_window_hide(void)
 {
     if (win == NULL)
         return;
+    nlv_menu_remove();
     RA_CloseWindow(winObj);
     win = NULL;
+    if (ownMenus)
+        /* once more, now closed: whatever the class made of it on the open window */
+        SetAttrs(winObj, WINDOW_MenuStrip, 0UL, TAG_DONE);
 }
 
 ULONG nlv_window_sigmask(void)
@@ -397,6 +522,7 @@ static enum NlvAction nlv_menu_pick(UWORD code)
     while (code != MENUNULL)
     {
         struct MenuItem *item = ItemAddress(win->MenuStrip, code);
+        nlv_trace("pick: code %04lx item %08lx", (ULONG)code, (ULONG)item);
         if (item == NULL)
             break;
         switch ((ULONG)GTMENUITEM_USERDATA(item))

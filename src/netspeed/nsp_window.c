@@ -23,6 +23,7 @@
 #include <clib/alib_protos.h>
 #include <proto/button.h>
 #include <proto/exec.h>
+#include <proto/gadtools.h>
 #include <proto/icon.h>
 #include <proto/intuition.h>
 #include <proto/label.h>
@@ -35,6 +36,14 @@ struct Library *LayoutBase;
 struct Library *ButtonBase;
 struct Library *SpaceBase;
 struct Library *LabelBase;
+struct Library *GadToolsBase; /* opened only for classes older than V47 */
+
+/* The lowest ReAction class version this was run on: OS 3.9 (window.class
+ * 45.16, layout.gadget 45.9, button.gadget 45.6, space.gadget 45.1,
+ * label.image 45.4). From V47 on window.class builds the menu strip itself
+ * (WINDOW_NewMenu); below that nsp_menu.c does. */
+#define NSP_CLASS_MIN 45
+#define NSP_CLASS_NEWMENU 47
 
 #define NSP_DEFAULT_WIDTH 520
 #define NSP_DEFAULT_HEIGHT 300
@@ -233,19 +242,34 @@ static void nsp_window_fit_box(struct IBox *box)
 BOOL nsp_window_init(struct NspWindow *w, const struct NspSettings *s,
                      const struct NspIfaceSet *ifaces, struct Hook *renderHook)
 {
-    nsp_menu_sync(&w->menu, NULL, ifaces, s);
+    nsp_menu_sync(&w->menu, NULL, NULL, ifaces, s);
 
-    WindowBase = OpenLibrary((CONST_STRPTR) "window.class", 47);
-    LayoutBase = OpenLibrary((CONST_STRPTR) "gadgets/layout.gadget", 47);
-    ButtonBase = OpenLibrary((CONST_STRPTR) "gadgets/button.gadget", 47);
-    SpaceBase = OpenLibrary((CONST_STRPTR) "gadgets/space.gadget", 47);
-    LabelBase = OpenLibrary((CONST_STRPTR) "images/label.image", 47);
+    WindowBase = OpenLibrary((CONST_STRPTR) "window.class", NSP_CLASS_MIN);
+    LayoutBase = OpenLibrary((CONST_STRPTR) "gadgets/layout.gadget", NSP_CLASS_MIN);
+    ButtonBase = OpenLibrary((CONST_STRPTR) "gadgets/button.gadget", NSP_CLASS_MIN);
+    SpaceBase = OpenLibrary((CONST_STRPTR) "gadgets/space.gadget", NSP_CLASS_MIN);
+    LabelBase = OpenLibrary((CONST_STRPTR) "images/label.image", NSP_CLASS_MIN);
     if (WindowBase == NULL || LayoutBase == NULL || ButtonBase == NULL || SpaceBase == NULL ||
         LabelBase == NULL)
     {
-        nsp_report("Could not open the ReAction classes V47 (window.class, layout, button "
+        nsp_report("Could not open the ReAction classes V45 (window.class, layout, button "
                    "and space gadgets, label image).");
         return FALSE;
+    }
+    w->menu.own = WindowBase->lib_Version < NSP_CLASS_NEWMENU;
+    nsp_trace("init: stack %ld bytes, window.class %ld.%ld space.gadget %ld.%ld own menus %ld",
+              (LONG)((char *)FindTask(NULL)->tc_SPUpper - (char *)FindTask(NULL)->tc_SPLower),
+              (LONG)WindowBase->lib_Version, (LONG)WindowBase->lib_Revision,
+              (LONG)SpaceBase->lib_Version, (LONG)SpaceBase->lib_Revision, (LONG)w->menu.own);
+    if (w->menu.own)
+    {
+        /* V39: GTMN_NewLookMenus */
+        GadToolsBase = OpenLibrary((CONST_STRPTR) "gadtools.library", 39);
+        if (GadToolsBase == NULL)
+        {
+            nsp_report("Could not open gadtools.library V39.");
+            return FALSE;
+        }
     }
     w->appPort = CreateMsgPort();
     if (w->appPort == NULL)
@@ -285,7 +309,7 @@ BOOL nsp_window_init(struct NspWindow *w, const struct NspSettings *s,
         WINDOW_AppPort, (ULONG)w->appPort,
         WINDOW_IconTitle, (ULONG)NSP_NAME,
         dobj != NULL ? WINDOW_Icon : TAG_IGNORE, (ULONG)dobj,
-        WINDOW_NewMenu, (ULONG)w->menu.items,
+        w->menu.own ? TAG_IGNORE : WINDOW_NewMenu, (ULONG)w->menu.items,
         WINDOW_ParentGroup, (ULONG)root,
         TAG_END);
     if (w->obj == NULL)
@@ -305,7 +329,13 @@ void nsp_window_exit(struct NspWindow *w)
     if (w->obj != NULL)
     {
         if (w->win != NULL)
+        {
+            nsp_menu_remove(&w->menu, w->obj, w->win);
             RA_CloseWindow(w->obj);
+            if (w->menu.own)
+                /* once more, now closed: whatever the class made of it on the open window */
+                SetAttrs(w->obj, WINDOW_MenuStrip, 0UL, TAG_DONE);
+        }
         w->win = NULL;
         DisposeObject(w->obj);
         w->obj = NULL;
@@ -315,7 +345,8 @@ void nsp_window_exit(struct NspWindow *w)
         DeleteMsgPort(w->appPort);
         w->appPort = NULL;
     }
-    struct Library **bases[] = {&LabelBase, &SpaceBase, &ButtonBase, &LayoutBase, &WindowBase};
+    struct Library **bases[] = {&GadToolsBase, &LabelBase, &SpaceBase,
+                                &ButtonBase,   &LayoutBase, &WindowBase};
     for (ULONG i = 0; i < sizeof(bases) / sizeof(bases[0]); i++)
         if (*bases[i] != NULL)
         {
@@ -333,14 +364,30 @@ BOOL nsp_window_open(struct NspWindow *w)
         nsp_report("Could not open the window.");
         return FALSE;
     }
+    nsp_menu_attach(&w->menu, w->obj, w->win);
     return TRUE;
 }
 
 /* To the AppIcon; window.class remembers the box for the reopen. */
 void nsp_window_iconify(struct NspWindow *w)
 {
-    if (w->win != NULL && RA_Iconify(w->obj))
-        w->win = NULL;
+    if (w->win == NULL)
+        return;
+    nsp_menu_remove(&w->menu, w->obj, w->win);
+    LONG done = RA_Iconify(w->obj);
+    /* WM_ICONIFY has no documented result (window_cl.doc); WINDOW_Window has
+     * one: "Pointer to the Intuition Window, or NULL when the window is
+     * closed" */
+    ULONG now = 0;
+    GetAttr(WINDOW_Window, w->obj, &now);
+    nsp_trace("iconify: WM_ICONIFY returned %ld, the class has window %08lx", done, now);
+    (void)done;
+    w->win = (struct Window *)now;
+    if (w->win != NULL)
+        nsp_menu_attach(&w->menu, w->obj, w->win); /* it stayed open */
+    else if (w->menu.own)
+        /* once more, now closed: whatever the class made of it on the open window */
+        SetAttrs(w->obj, WINDOW_MenuStrip, 0UL, TAG_DONE);
 }
 
 /* The window's UserPort while open, and the AppPort always: the AppIcon's
@@ -391,6 +438,13 @@ ULONG nsp_window_handle_input(struct NspWindow *w, struct NspSettings *s)
             ev |= NSP_EV_ICONIFY;
             break;
         case WMHI_UNICONIFY:
+#ifdef CAOS_MENU_TRACE
+        {
+            ULONG now = 0; /* did the class reopen the window by itself? */
+            GetAttr(WINDOW_Window, w->obj, &now);
+            nsp_trace("uniconify: the class has window %08lx before our open", now);
+        }
+#endif
             if (!nsp_window_open(w))
                 return NSP_EV_QUIT;
             break;

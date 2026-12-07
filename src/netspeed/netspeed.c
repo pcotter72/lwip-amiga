@@ -177,7 +177,8 @@ struct NspContext
 /* The menu strip follows the interface set and the settings. */
 static void nsp_sync_menu(struct NspContext *c)
 {
-    nsp_menu_sync(&c->window.menu, c->window.obj, &c->sampler.ifaces, &c->settings);
+    nsp_menu_sync(&c->window.menu, c->window.obj, c->window.win, &c->sampler.ifaces,
+                  &c->settings);
 }
 
 /* Push the settings into the model, then bring the readouts and the graph

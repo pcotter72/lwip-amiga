@@ -10,6 +10,7 @@
 #include <classes/window.h>
 
 #include <clib/alib_protos.h>
+#include <proto/gadtools.h>
 #include <proto/intuition.h>
 
 /* Item ids (nm_UserData): the group in the high byte, the choice in the
@@ -110,16 +111,142 @@ static void nsp_menu_build(struct NspMenu *m, const struct NspSettings *s)
     end->nm_UserData = NULL;
 }
 
-/* window.class recreates the strip now, or at the next open while iconified. */
-void nsp_menu_sync(struct NspMenu *m, Object *winObj, const struct NspIfaceSet *ifaces,
-                   const struct NspSettings *s)
+/* --- the strip for window.class before V47 --------------------------------- */
+
+/* Test builds only (cmake -DCAOS_GUI_TOOL_TRACE=<file>): one line per menu
+ * strip step, appended to that file. Called from the tool's own process only. */
+#ifdef CAOS_MENU_TRACE
+#include <stdarg.h>
+#include <stdio.h>
+void nsp_trace(const char *fmt, ...)
 {
+    FILE *f = fopen(CAOS_MENU_TRACE, "a");
+    if (f == NULL)
+        return;
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(f, fmt, ap);
+    va_end(ap);
+    fputc('\n', f);
+    fclose(f);
+}
+#endif
+
+/* NextSelect is "filled in by Intuition when this MenuItem is selected by the
+ * user" (RKRM Libraries); what a fresh GadTools item holds there is not
+ * documented. A pick that was queued while an older strip was still on the
+ * window is walked on the new one (see nsp_menu_item), so every chain of a
+ * strip ends before the strip is attached. */
+static void nsp_menu_end_chains(struct Menu *menu)
+{
+    for (; menu != NULL; menu = menu->NextMenu)
+        for (struct MenuItem *item = menu->FirstItem; item != NULL; item = item->NextItem)
+        {
+            item->NextSelect = MENUNULL;
+            for (struct MenuItem *sub = item->SubItem; sub != NULL; sub = sub->NextItem)
+                sub->NextSelect = MENUNULL;
+        }
+}
+
+/* A strip from the array, laid out for the open window's own screen and
+ * look, as WINDOW_NewMenu does from V47 on. The VisualInfo is kept as long
+ * as the strip (gadtools.doc, GetVisualInfoA: "Once the gadgets/menus are no
+ * longer needed ... call FreeVisualInfo()"), and both are gone before the
+ * window closes, so nothing of ours is left for a screen the window no
+ * longer holds. window.class is told about the strip (WINDOW_MenuStrip); it
+ * is attached here when the class did not do that for a window that is
+ * already open. Without memory the window simply has no menus. */
+void nsp_menu_attach(struct NspMenu *m, Object *winObj, struct Window *win)
+{
+    if (!m->own || win == NULL || m->strip != NULL)
+        return;
+    nsp_trace("attach: before, the window has %08lx", (ULONG)win->MenuStrip);
+    if (win->MenuStrip != NULL)
+        ClearMenuStrip(win); /* not ours: the class was told 0 before and after the last close */
+    APTR vi = GetVisualInfoA(win->WScreen, NULL);
+    if (vi == NULL)
+        return;
+    struct TagItem layoutTags[] = {
+        {GTMN_NewLookMenus, (win->Flags & WFLG_NEWLOOKMENUS) != 0},
+        {TAG_DONE, 0},
+    };
+    struct Menu *strip = CreateMenusA(m->items, NULL);
+    if (strip != NULL && !LayoutMenusA(strip, vi, layoutTags))
+    {
+        FreeMenus(strip);
+        strip = NULL;
+    }
+    nsp_trace("attach: newlook %ld strip %08lx", (LONG)((win->Flags & WFLG_NEWLOOKMENUS) != 0),
+              (ULONG)strip);
+    if (strip == NULL)
+    {
+        FreeVisualInfo(vi);
+        return;
+    }
+    nsp_menu_end_chains(strip);
+    SetAttrs(winObj, WINDOW_MenuStrip, (ULONG)strip, TAG_DONE);
+    nsp_trace("attach: after WINDOW_MenuStrip the window has %08lx (%s)", (ULONG)win->MenuStrip,
+              win->MenuStrip == strip ? "set by the class" : "SetMenuStrip from here");
+    if (win->MenuStrip != strip)
+        SetMenuStrip(win, strip);
+    m->strip = strip;
+    m->vi = vi;
+}
+
+/* Before the window closes or iconifies, and before the strip is replaced.
+ * The class forgets the strip first (and takes it off the window, if it acts
+ * on an open one); otherwise it comes off here. Then the order of the
+ * GadTools documentation (RKRM Libraries, "The VisualInfo data must be freed
+ * after all the gadgets and menus have been freed but before releasing the
+ * screen"): strip, VisualInfo, and only then the close. */
+void nsp_menu_remove(struct NspMenu *m, Object *winObj, struct Window *win)
+{
+    if (m->strip == NULL)
+        return;
+    SetAttrs(winObj, WINDOW_MenuStrip, 0UL, TAG_DONE);
+    if (win != NULL)
+    {
+        nsp_trace("remove: strip %08lx, after WINDOW_MenuStrip 0 the window has %08lx (%s)",
+                  (ULONG)m->strip, (ULONG)win->MenuStrip,
+                  win->MenuStrip == NULL ? "removed by the class" : "ClearMenuStrip from here");
+        if (win->MenuStrip != NULL)
+            ClearMenuStrip(win);
+    }
+    FreeMenus(m->strip);
+    m->strip = NULL;
+    FreeVisualInfo(m->vi);
+    m->vi = NULL;
+}
+
+/* V47: window.class recreates the strip now, or at the next open while
+ * iconified. Before V47: an open window gets a new strip here; a closed one
+ * gets it at its next open. */
+void nsp_menu_sync(struct NspMenu *m, Object *winObj, struct Window *win,
+                   const struct NspIfaceSet *ifaces, const struct NspSettings *s)
+{
+    /* CreateMenusA() does not copy the labels, and the interface names are
+     * about to be overwritten: the live strip goes first */
+    BOOL had = m->own && m->strip != NULL;
+    if (winObj != NULL)
+        nsp_trace("sync: own %ld strip %08lx window %08lx", (LONG)m->own, (ULONG)m->strip, (ULONG)win);
+    if (had)
+        nsp_menu_remove(m, winObj, win);
+
     m->ifaceCount = ifaces->count < NSP_IFACE_MAX ? ifaces->count : NSP_IFACE_MAX;
     for (ULONG i = 0; i < m->ifaceCount; i++)
         strlcpy(m->ifaceNames[i], ifaces->names[i], NSP_NAME_MAX);
     nsp_menu_build(m, s);
-    if (winObj != NULL)
+    if (winObj == NULL)
+        return;
+    if (!m->own)
+    {
         SetAttrs(winObj, WINDOW_NewMenu, (ULONG)m->items, TAG_END);
+        return;
+    }
+    if (win == NULL)
+        return; /* closed: the next open builds the strip from the array */
+    /* open: a new strip, also when an earlier attach found no memory */
+    nsp_menu_attach(m, winObj, win);
 }
 
 /* --- picking -------------------------------------------------------------- */
@@ -137,6 +264,33 @@ static void nsp_menu_about(struct Window *win)
 /* Intuition has already moved the checkmarks; after a setting pick the array
  * is rebuilt to match. Quit ends the walk, everything else is latched so the
  * rest of a multi-selection still runs. */
+/* ItemAddress() with every step checked. ItemAddress() presumes "a valid item
+ * number selector for your menu strip" (intuition.doc). ClearMenuStrip()
+ * waits while the menus are in use, so a pick made on a strip that
+ * nsp_menu_sync() then replaced can still be in the queue: its number need
+ * not exist in the new strip. Such a pick finds the item at the same place
+ * or none, and its chain ends there (nsp_menu_end_chains). A sub-item
+ * number for an item without sub-items finds none: "if there were no
+ * sub-items attached to that item, SubNumber will equal NOSUB" (RKRM). */
+static struct MenuItem *nsp_menu_item(struct Menu *menu, UWORD code)
+{
+    if (code == MENUNULL || MENUNUM(code) == NOMENU || ITEMNUM(code) == NOITEM)
+        return NULL;
+    for (ULONG n = MENUNUM(code); menu != NULL && n > 0; n--)
+        menu = menu->NextMenu;
+    if (menu == NULL)
+        return NULL;
+    struct MenuItem *item = menu->FirstItem;
+    for (ULONG n = ITEMNUM(code); item != NULL && n > 0; n--)
+        item = item->NextItem;
+    if (item == NULL || SUBNUM(code) == NOSUB)
+        return item;
+    item = item->SubItem;
+    for (ULONG n = SUBNUM(code); item != NULL && n > 0; n--)
+        item = item->NextItem;
+    return item;
+}
+
 ULONG nsp_menu_pick(struct NspMenu *m, struct Window *win, struct NspSettings *s, UWORD code)
 {
     ULONG ev = 0;
@@ -144,7 +298,9 @@ ULONG nsp_menu_pick(struct NspMenu *m, struct Window *win, struct NspSettings *s
 
     while (code != MENUNULL)
     {
-        struct MenuItem *item = ItemAddress(win->MenuStrip, code);
+        struct MenuItem *item = m->own ? nsp_menu_item(win->MenuStrip, code)
+                                       : ItemAddress(win->MenuStrip, code);
+        nsp_trace("pick: code %04lx item %08lx", (ULONG)code, (ULONG)item);
         if (item == NULL)
             break;
         ULONG id = (ULONG)GTMENUITEM_USERDATA(item);

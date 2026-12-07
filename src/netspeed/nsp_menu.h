@@ -41,12 +41,28 @@ struct NspMenu
     ULONG count;
     char ifaceNames[NSP_IFACE_MAX][NSP_NAME_MAX]; /* sub-item label storage */
     ULONG ifaceCount;
+    /* window.class before V47 has no WINDOW_NewMenu: the strip is built
+     * here from the same array, once per open window */
+    BOOL own;
+    struct Menu *strip; /* NULL while the window is closed */
+    APTR vi;            /* its VisualInfo, kept as long as the strip */
 };
 
 /* Rebuild the array from the interface set and the settings, and hand it to
- * the window object (NULL before the window exists: build only). */
-void nsp_menu_sync(struct NspMenu *m, Object *winObj, const struct NspIfaceSet *ifaces,
-                   const struct NspSettings *s);
+ * the window object (NULL before the window exists: build only). win is the
+ * open window, or NULL while iconified. */
+void nsp_menu_sync(struct NspMenu *m, Object *winObj, struct Window *win,
+                   const struct NspIfaceSet *ifaces, const struct NspSettings *s);
+#ifdef CAOS_MENU_TRACE
+void nsp_trace(const char *fmt, ...); /* test builds only, see nsp_menu.c */
+#else
+#define nsp_trace(...) ((void)0)
+#endif
+/* m->own only, no-ops otherwise. attach: right after the window opened (or
+ * stayed open). remove: before it closes or iconifies; strip and VisualInfo
+ * are freed there, nothing is kept across a close. */
+void nsp_menu_attach(struct NspMenu *m, Object *winObj, struct Window *win);
+void nsp_menu_remove(struct NspMenu *m, Object *winObj, struct Window *win);
 /* Walk a (multi-)selection: setting picks go into s, actions come back as
  * NSP_EV_* bits. The window must be open. */
 ULONG nsp_menu_pick(struct NspMenu *m, struct Window *win, struct NspSettings *s, UWORD code);
