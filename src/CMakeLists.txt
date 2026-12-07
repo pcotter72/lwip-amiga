@@ -437,6 +437,11 @@ target_compile_definitions(netlogviewer PRIVATE
     TOOL_DATE="${CURRENT_DATE}"
 )
 target_link_libraries(netlogviewer PRIVATE amiga)
+# libnix reads __stack only in its swapstack module (libnix20.a), and the linker takes
+# that module only when something refers to it. Without this line the
+# "__stack = 16384" in the source is a dead variable and the tool runs on the
+# caller's stack (found 07.12.2026: no reference to ___stack in the 1.6 binaries).
+target_link_options(netlogviewer PRIVATE -Wl,-u,___stkswap)
 install(
     PROGRAMS ${CMAKE_CURRENT_BINARY_DIR}/netlogviewer
     DESTINATION C
@@ -470,6 +475,8 @@ target_compile_definitions(netspeed PRIVATE
 # --allow-multiple-definition, so should libnix's copy ever be pulled in too,
 # the first — this one — silently wins.
 target_link_libraries(netspeed PRIVATE amiga Emu68Common::common)
+# The stack swap module, as for NetLogViewer above.
+target_link_options(netspeed PRIVATE -Wl,-u,___stkswap)
 install(
     PROGRAMS ${CMAKE_CURRENT_BINARY_DIR}/netspeed
     DESTINATION C
